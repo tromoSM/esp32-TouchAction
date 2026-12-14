@@ -1,12 +1,16 @@
 from websockets.sync.client import connect
+from websockets.exceptions import ConnectionClosedError,ConnectionClosed
 from pynput import keyboard 
 from webbrowser import open_new_tab
 from pygetwindow import getActiveWindow,getAllWindows
 from sys import argv
 from random import randint
 from os import _exit
+from time import perf_counter
+from json import loads
 
 control=keyboard.Controller()
+
 PINS={
     "PIN_13":None,
     "PIN_27":None,
@@ -14,6 +18,8 @@ PINS={
     "PIN_15":None,
     "PIN_14":None,
     "PIN_12":None,
+    "PIN_32":None,
+    "PIN_33":None
 }
 UI=True
 LIVE=False
@@ -33,7 +39,11 @@ LastValues={}
 
 PREFIX=None
 GLOBALTHRESHHOLD=25
-
+GLOBALUPDATETIME=50
+UPDATETIMEUPDATED=False
+_INITIALUPDATETIME=50
+_INITIALLIVE_MSG='LIVE READINGS'
+LIVE_MSG=_INITIALLIVE_MSG
 if len(argv)>1:
     for arg in argv[1:]:
         if arg.startswith('prefix='):
@@ -91,7 +101,16 @@ if len(argv)>1:
                 print(f'[{ittr}] {pin}')    
             _exit(0)
 
-
+        if arg.startswith('update=') or arg.startswith('updatedelay='):
+            argg,val=arg.split('=',1)
+            if val.isdigit():
+                GLOBALUPDATETIME=int(val)
+                UPDATETIMEUPDATED=True
+            else:
+                print(f'>> error in arg:"{arg}". value must be a digit')
+        if arg in ('resethz','resetupdaterate'):
+            UPDATETIMEUPDATED=True
+            GLOBALUPDATETIME=_INITIALUPDATETIME
         if arg=='live':
             LIVE=True
 
@@ -143,61 +162,98 @@ elif PREFIX:
 
 PLAY_actionDinoOpened=False
 PLAY_actionMuteMuted=False
+LastDataTime=perf_counter()
 
 with connect('ws://192.168.1.67:80') as ws:
     print('websocket client is connected')
-    if LIVE:
-        print(f'{[f"{pin}:{lastval}" for pin,lastval in LastValues.keys()]} '.ljust(100),sep='',end='\r')
+    if UPDATETIMEUPDATED:
+        ws.send(f'updateRate={GLOBALUPDATETIME}')
     while True:
       try:
+        CurrentTime=perf_counter()
+        if LIVE:
+            print(f'{LIVE_MSG} : {" | ".join([f"{pin}:{lastval}" for pin,lastval in LastValues.items()])}'.ljust(100),sep='',end='\r')
         currentreading=ws.recv()
         if currentreading:
-            route,value=currentreading.split('|')
-            LastValues[route]=value
-            if int(value)<PIN_THRESHHOLD[route]:
-                if not PINS.get(route,None):
-                    print(f'PIN "{route}" does not exist in the current PINS list. manually add "{route}" to PINS to continue')
-                    raise Exception('PINNotRecognizedError','pin is not found in PINS and must be added to continue.')
-                ACTION=PINS[route]
-                print(f'route:{route} value:{value} high:{str(int(value)<40)} action:{ACTION} threshhold:{PIN_THRESHHOLD[route]} difference:{PIN_THRESHHOLD[route]-int(value)}')
-                if ACTION=='dino':
-                    if not PLAY_actionDinoOpened:
-                        open_new_tab('https://chromedino.com/?utm_source=tromosm_proj_esptouch')
-                        PLAY_actionDinoOpened=True
-                    control.press(keyboard.Key.space)
-                    control.release(keyboard.Key.space)
-                elif ACTION=='media state':
-                    control.press(keyboard.Key.media_play_pause)
-                    control.release(keyboard.Key.media_play_pause)
-                elif ACTION=='mute media':
-                    if not PLAY_actionMuteMuted:
-                        control.press(keyboard.Key.media_volume_mute)
-                        control.release(keyboard.Key.media_volume_mute)
-                        PLAY_actionMuteMuted=True
+            LastDataTime=perf_counter()
+            data=None
+            try:
+                LIVE_MSG=_INITIALLIVE_MSG
+                data=loads(currentreading)
+            except Exception:
+                if str(currentreading).startswith('2*'):
+                    if currentreading.startswith('2*success'):
+                        _,currentval=currentreading.split('2*success|',1)
+                        if int(currentval)==GLOBALUPDATETIME:
+                            print(f'Update rate was set to {GLOBALUPDATETIME}'.ljust(100))
+                        else:
+                            print(f'Update rate was not updated (noerr) {currentval}'.ljust(100))
+                    elif str(currentreading).replace('2*','').isdigit():
+                        print(f'Update rate failed to be updated to {GLOBALUPDATETIME}. Update rate is currently {currentreading.replace('2*')}'.ljust(100))
                     else:
-                        control.press(keyboard.Key.media_volume_up)
-                        control.release(keyboard.Key.media_volume_up)
-                        control.press(keyboard.Key.media_volume_down)
-                        control.release(keyboard.Key.media_volume_down)
-                        PLAY_actionMuteMuted=False
-                elif ACTION=='windows':
-                    control.press(keyboard.Key.cmd)
-                    control.release(keyboard.Key.cmd)
-                elif ACTION=='window state':
-                    currentWindow=getActiveWindow()
-                    if not LASTACTIVEWINDOW:
-                        LASTACTIVEWINDOW=currentWindow
-                        currentWindow.minimize()
-                    else:
-                        LASTACTIVEWINDOW.restore()
-                        LASTACTIVEWINDOW=None
-                elif ACTION=='media prev':
-                    control.press(keyboard.Key.media_previous)
-                    control.release(keyboard.Key.media_previous)
-                elif ACTION=='media next':
-                    control.press(keyboard.Key.media_next)
-                    control.release(keyboard.Key.media_next)
-                elif ACTION=='nothing':
-                    pass
-      except (ConnectionError,TimeoutError):
-          pass
+                        print(currentreading)
+                    print('\n'.ljust(100))
+                else:
+                    print(currentreading)
+                    print('\n'.ljust(100))
+                continue
+            finally:
+              for pin in PINS:
+                value=data.get('readings',{}).get(pin,None)
+                if not value:
+                    continue
+                route=pin
+                LastValues[pin]=value
+                if not PIN_THRESHHOLD.get(route,None):
+                    print(f'>> PIN "{route}" does not exist in the current PINS list. manually add "{route}" to PINS to continue. (error caught from prepinthreshhold)')
+                    raise Exception('PINNotRecognizedError_prethreshhold','pin is not found in PINS and must be added to continue.')
+                if value<PIN_THRESHHOLD[route]:
+                    if not PINS.get(route,None):
+                        print(f'>> PIN "{route}" does not exist in the current PINS list. manually add "{route}" to PINS to continue')
+                        raise Exception('PINNotRecognizedError','pin is not found in PINS and must be added to continue.')
+                    ACTION=PINS[route]
+                    if not LIVE:
+                        print(f'route:{route} value:{value} high:{str(value<40)} action:{ACTION} threshhold:{PIN_THRESHHOLD[route]} difference:{PIN_THRESHHOLD[route]-int(value)}')
+                    if ACTION=='dino':
+                        if not PLAY_actionDinoOpened:
+                            open_new_tab('https://chromedino.com/?utm_source=tromosm_proj_esptouch')
+                            PLAY_actionDinoOpened=True
+                        control.press(keyboard.Key.space)
+                        control.release(keyboard.Key.space)
+                    elif ACTION=='media state':
+                        control.press(keyboard.Key.media_play_pause)
+                        control.release(keyboard.Key.media_play_pause)
+                    elif ACTION=='mute media':
+                        if not PLAY_actionMuteMuted:
+                            control.press(keyboard.Key.media_volume_mute)
+                            control.release(keyboard.Key.media_volume_mute)
+                            PLAY_actionMuteMuted=True
+                        else:
+                            control.press(keyboard.Key.media_volume_up)
+                            control.release(keyboard.Key.media_volume_up)
+                            control.press(keyboard.Key.media_volume_down)
+                            control.release(keyboard.Key.media_volume_down)
+                            PLAY_actionMuteMuted=False
+                    elif ACTION=='windows':
+                        control.press(keyboard.Key.cmd)
+                        control.release(keyboard.Key.cmd)
+                    elif ACTION=='window state':
+                        currentWindow=getActiveWindow()
+                        if not LASTACTIVEWINDOW:
+                            LASTACTIVEWINDOW=currentWindow
+                            currentWindow.minimize()
+                        else:
+                            LASTACTIVEWINDOW.restore()
+                            LASTACTIVEWINDOW=None
+                    elif ACTION=='media prev':
+                        control.press(keyboard.Key.media_previous)
+                        control.release(keyboard.Key.media_previous)
+                    elif ACTION=='media next':
+                        control.press(keyboard.Key.media_next)
+                        control.release(keyboard.Key.media_next)
+                    elif ACTION=='nothing':
+                        pass
+                    elif ACTION=='':
+                        pass
+      except (ConnectionError,TimeoutError,ConnectionClosed,ConnectionClosedError):
+          LIVE_MSG='NOT CONNECTED'
