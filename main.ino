@@ -12,6 +12,7 @@
 #include <string>
 #include <regex>
 #include <ArduinoJson.h>
+#include <unordered_map>
 
 #define LED 2
 #define PLAY 4
@@ -54,12 +55,13 @@ void webSocketEvent(byte num, WStype_t type, uint8_t * payload, size_t length){
   Serial.println("Device connected");
  }
  else{
-  Serial.println(type);
+  // Serial.println(type);
  }
 }
 void sendJson(JsonDocument& json){
-  char buffer[256];
-  size_t doc=serializeJson(json,buffer);
+  size_t len=measureJson(json)+1;
+  char buffer[len];
+  size_t doc=serializeJson(json,buffer,len);
   webSocket.broadcastTXT(buffer,doc);
 }
 void setup() {
@@ -81,7 +83,7 @@ void setup() {
 
   WiFi.begin(SSID,PASSW);
   while (WiFi.status()!=WL_CONNECTED){
-    Serial.println("couldnt connect to wifi : waiting");
+    Serial.println("couldnt connect to wifi : waiting (led flash by wifi)");
     for(int i=0;i<5;i++){
       digitalWrite(LED,HIGH);
       delay(100);
@@ -100,6 +102,7 @@ void loop() {
   JsonDocument main;
   JsonObject readings=main["readings"].to<JsonObject>();
   main["updateRate"]=GLOBAL_UPDATERATE;
+  main["info"]="readings";
 
   int pin4=touchRead(4);
   int pin12=touchRead(12);
@@ -116,16 +119,36 @@ void loop() {
   readings["PIN_15"]=pin15;
   readings["PIN_13"]=pin13;
   readings["PIN_27"]=pin27;
-  readings["PIN_32"]=pin32;
+  readings["PIN_32"]=pin32;   
   readings["PIN_33"]=pin33;
 
+  JsonObject led=main["led"].to<JsonObject>();
+  JsonObject pins=led["pins"].to<JsonObject>();
+  std::unordered_map<std::string,int> ledpins={
+    {"PIN_4",40},
+    {"PIN_13",20},
+    {"PIN_27",20},
+    {"PIN_33",20}
+  };
+    bool LEDON=false;
+    for(const auto& [pin,threshhold]: ledpins){
+      if(readings[pin].as<int>() <=threshhold){
+        JsonObject firedled=pins[pin].to<JsonObject>();
+        firedled["threshhold"]=threshhold;
+        firedled["fired"]=true;
+        firedled["value"]=readings[pin];        
+        LEDON=true;
+      }
+    }
+    if(LEDON){
+      digitalWrite(LED,HIGH);
+      led["fired"]=true;
+      Serial.printf("led turned on by 1 (pin4:%d,pin13:%d,pin27:%d,pin33:%d)\n",pin4,pin13,pin27,pin33);
+    }
+    else{
+      digitalWrite(LED,LOW);
+      led["fired"]=false;
+    }
   sendJson(main);
-
-  if(touchRead(PLAY)<40 || touchRead(13)<30 || touchRead(27)<30){
-    digitalWrite(LED,HIGH);
-  }
-  else{
-    digitalWrite(LED,LOW);
-  }
   delay(GLOBAL_UPDATERATE);
 }
