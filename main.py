@@ -7,8 +7,8 @@ from sys import argv
 from random import randint
 from os import _exit
 from time import perf_counter
-from json import loads
-
+from json import loads,JSONDecodeError
+from localstorage import CreateLocalstorageFile,getItem,load,setItem,LocalstorageFileExists
 control=keyboard.Controller()
 
 PINS={
@@ -37,7 +37,9 @@ PLAY_actions=[
     "nothing"
 ]
 PIN_THRESHHOLD={}
+ContinuousFiring={}
 LastValues={}
+LastValuesX={}
 
 PREFIX=None
 GLOBALTHRESHHOLD=25
@@ -46,8 +48,19 @@ UPDATETIMEUPDATED=False
 _INITIALUPDATETIME=50
 _INITIALLIVE_MSG='LIVE READINGS'
 LIVE_MSG=_INITIALLIVE_MSG
-if len(argv)>1:
-    for arg in argv[1:]:
+GLOBALCONTINUOUSFIRING=True
+
+ARGS=argv
+if len(ARGS)>1:
+  if not LocalstorageFileExists('storage.storage'):
+    CreateLocalstorageFile('storage.storage','tromosm.gt.tc','tromosm7@gmail.com','tromosm.esp32touchaction.ls')
+  load('storage.storage')
+  if not 'oldarg' in argv:
+    setItem('lastargs',ARGS)
+      
+  def refresharg():
+    global UI,tpinx,GLOBALCONTINUOUSFIRING,GLOBALTHRESHHOLD,GLOBALUPDATETIME,ContinuousFiring,UPDATETIMEUPDATED,LIVE,RAW,ARGS
+    for arg in ARGS[1:]:
         if arg.startswith('prefix='):
             argname,value=arg.split('=')
             noxval=str(value).replace('x','').replace('X','')
@@ -117,7 +130,31 @@ if len(argv)>1:
             LIVE=True
         if arg in ('raw','showraw','showrawvalues'):
             RAW=True
+        if arg in ('onetimefire','oneshot'):
+            GLOBALCONTINUOUSFIRING=False
+        elif arg.startswith('onetime=') or arg.startswith('contin'):
+            _,array=arg.split('=',1)
+            try:
+                pinlist=[]
+                if ',' in array:
+                    pinlist=array.split(',')
+                else:
+                    pinlist.append(array)
 
+                for pin in pinlist:
+                    print(f'{pin}')
+                    ContinuousFiring[pin]=False
+
+            except Exception:
+                print(f'>> error in arg:"{arg}". value must be an array of pins\nEg: onetime=PIN_4,PIN_13')
+        if arg=='oldarg':
+            if getItem('lastargs'):
+                ARGS=getItem('lastargs')
+                refresharg()
+            else:
+                print('>> No old arg to continue')
+                raise Exception('NoOldArg')
+  refresharg()
 LASTACTIVEWINDOW=None
 
 ittr=0
@@ -126,6 +163,12 @@ for pin in PINS:
         ittr+=1
         PIN_THRESHHOLD[pin]=GLOBALTHRESHHOLD
 print(f'global threshhold {GLOBALTHRESHHOLD} was added to {ittr} pins (-{len(PINS)-ittr})')
+ittr=0
+for pin in PINS:
+    if not ContinuousFiring.get(pin,None):
+        ittr+=1
+        ContinuousFiring[pin]=GLOBALTHRESHHOLD
+print(f'Continuous firing {GLOBALCONTINUOUSFIRING} was set to {ittr} pins (-{len(PINS)-ittr})')
 
 if UI:
  for PIN in PINS.keys():
@@ -230,7 +273,10 @@ with connect('ws://192.168.1.67:80') as ws:
                         print(f'route:{route} value:{value} high:{str(value<40)} action:{ACTION} threshhold:{PIN_THRESHHOLD[route]} difference:{PIN_THRESHHOLD[route]-int(value)}')
                     elif not LIVE and RAW:
                         print(data)
-
+                    if not ContinuousFiring[route] and LastValuesX.get(route):
+                        continue
+                    LastValuesX[route]=True
+                    # if ContinuousFiring[pin]:
                     if ACTION=='dino':
                         if not PLAY_actionDinoOpened:
                             open_new_tab('https://chromedino.com/?utm_source=tromosm_proj_esptouch')
@@ -272,5 +318,7 @@ with connect('ws://192.168.1.67:80') as ws:
                         pass
                     elif ACTION=='':
                         pass
+                elif not ContinuousFiring[route]:
+                    LastValuesX[route]=False
       except (ConnectionError,TimeoutError,ConnectionClosed,ConnectionClosedError):
           LIVE_MSG='NOT CONNECTED'
