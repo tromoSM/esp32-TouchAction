@@ -23,6 +23,8 @@ PINS={
 }
 UI=True
 LIVE=False
+RAW=False
+RAW_LAST=None
 
 PLAY_actions=[
     "dino",
@@ -113,6 +115,8 @@ if len(argv)>1:
             GLOBALUPDATETIME=_INITIALUPDATETIME
         if arg=='live':
             LIVE=True
+        if arg in ('raw','showraw','showrawvalues'):
+            RAW=True
 
 LASTACTIVEWINDOW=None
 
@@ -171,8 +175,14 @@ with connect('ws://192.168.1.67:80') as ws:
     while True:
       try:
         CurrentTime=perf_counter()
-        if LIVE:
+        if LIVE and not RAW:
             print(f'{LIVE_MSG} : {" | ".join([f"{pin}:{lastval}" for pin,lastval in LastValues.items()])}'.ljust(100),sep='',end='\r')
+        elif LIVE and RAW:
+            if RAW_LAST:
+                print(RAW_LAST)
+            else:
+                print('waiting for esp to respond...')
+
         currentreading=ws.recv()
         if currentreading:
             LastDataTime=perf_counter()
@@ -180,7 +190,8 @@ with connect('ws://192.168.1.67:80') as ws:
             try:
                 LIVE_MSG=_INITIALLIVE_MSG
                 data=loads(currentreading)
-            except Exception:
+                RAW_LAST=data
+            except Exception as er:
                 if str(currentreading).startswith('2*'):
                     if currentreading.startswith('2*success'):
                         _,currentval=currentreading.split('2*success|',1)
@@ -194,11 +205,14 @@ with connect('ws://192.168.1.67:80') as ws:
                         print(currentreading)
                     print('\n'.ljust(100))
                 else:
+                    print(er)
                     print(currentreading)
                     print('\n'.ljust(100))
                 continue
             finally:
               for pin in PINS:
+                if not data:
+                    continue
                 value=data.get('readings',{}).get(pin,None)
                 if not value:
                     continue
@@ -212,8 +226,11 @@ with connect('ws://192.168.1.67:80') as ws:
                         print(f'>> PIN "{route}" does not exist in the current PINS list. manually add "{route}" to PINS to continue')
                         raise Exception('PINNotRecognizedError','pin is not found in PINS and must be added to continue.')
                     ACTION=PINS[route]
-                    if not LIVE:
+                    if not LIVE and not RAW:
                         print(f'route:{route} value:{value} high:{str(value<40)} action:{ACTION} threshhold:{PIN_THRESHHOLD[route]} difference:{PIN_THRESHHOLD[route]-int(value)}')
+                    elif not LIVE and RAW:
+                        print(data)
+
                     if ACTION=='dino':
                         if not PLAY_actionDinoOpened:
                             open_new_tab('https://chromedino.com/?utm_source=tromosm_proj_esptouch')
